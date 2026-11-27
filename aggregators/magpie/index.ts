@@ -2,6 +2,8 @@ import { postURL } from "../../utils/fetchURL";
 import { FetchOptions, FetchResult, SimpleAdapter } from "../../adapters/types";
 import { getTimestampAtStartOfDayUTC } from "../../utils/date"
 import { CHAIN } from "../../helpers/chains";
+import { isCoreAsset } from "../../helpers/prices";
+import ADDRESSES from "../../helpers/coreAssets.json";
 
 const inflatedVolumes: { [key: string]: string[] } = {
   [CHAIN.ETHEREUM]: ["2026-04-18","2026-04-19", "2026-04-28", "2026-06-02"],
@@ -9,11 +11,66 @@ const inflatedVolumes: { [key: string]: string[] } = {
   [CHAIN.BASE]: ["2026-06-26"],
 }
 
-const fetch = async ({ chain, startOfDay, dateString }: FetchOptions): Promise<FetchResult> => {
+// fly.trade migrated to the DexAggregator router on 2026-05-03; from then on the volume is read from its Swap events,
+// the volume api answers 0 for every date since 2026-11-25. Source: https://docs.fly.trade/developers/deployments
+const MIGRATION_TS = 1777766400; // 2026-05-03
+const ROUTER_A = "0x20f6ee51340adeed01a59b0e65cb3703f3dc860c"; // default deployment (most chains)
+const ROUTER_B = "0xf5f3b8faf45023fd92c0c88fedf73fb0529fc1cd"; // polygon_zkevm, taiko, telos
+const ROUTER_C = "0xc5b20203b6807e742853c96ce7dcfb1e7b201c0a"; // zksync era
+const ROUTER_D = "0xf702814d2e1290f3d5f3202565df46272e1b1b92"; // metis, fantom
+
+const routers: { [chain: string]: string } = {
+  [CHAIN.ETHEREUM]: ROUTER_A,
+  [CHAIN.ARBITRUM]: ROUTER_A,
+  [CHAIN.POLYGON]: ROUTER_A,
+  [CHAIN.AVAX]: ROUTER_A,
+  [CHAIN.BSC]: ROUTER_A,
+  [CHAIN.OPTIMISM]: ROUTER_A,
+  [CHAIN.BASE]: ROUTER_A,
+  [CHAIN.SCROLL]: ROUTER_A,
+  [CHAIN.MANTA]: ROUTER_A,
+  [CHAIN.TAIKO]: ROUTER_B,
+  [CHAIN.POLYGON_ZKEVM]: ROUTER_B,
+  [CHAIN.METIS]: ROUTER_D,
+  [CHAIN.FANTOM]: ROUTER_D,
+  [CHAIN.SONIC]: ROUTER_A,
+  [CHAIN.ERA]: ROUTER_C,
+  [CHAIN.BERACHAIN]: ROUTER_A,
+  [CHAIN.LINEA]: ROUTER_A,
+  [CHAIN.INK]: ROUTER_A,
+  [CHAIN.ABSTRACT]: ROUTER_A,
+  [CHAIN.UNICHAIN]: ROUTER_A,
+  [CHAIN.HYPERLIQUID]: ROUTER_A,
+  [CHAIN.PLASMA]: ROUTER_A,
+  [CHAIN.MONAD]: ROUTER_A,
+  [CHAIN.MEGAETH]: ROUTER_A,
+  [CHAIN.MORPH]: ROUTER_A,
+  [CHAIN.KATANA]: ROUTER_A,
+  [CHAIN.TELOS]: ROUTER_B,
+  [CHAIN.ROBINHOOD]: ROUTER_A,
+  [CHAIN.ARC]: ROUTER_A, // not in the deployments page, same bytecode and owner as the documented ROUTER_A deployments
+}
+
+const swapEvent =
+  "event Swap(address fromAddress, address toAddress, address fromAssetAddress, address toAssetAddress, uint256 amountIn, uint256 amountOut, uint256 expectedAmountOut, uint256 amountInSurplus, uint256 amountOutSurplus, bytes32 consumerId, address[] swapFeeAssetAddresses, address[] swapFeeReceivers, uint256[] swapFeeAmounts)";
+
+const fetch = async (options: FetchOptions): Promise<FetchResult> => {
+  const { chain, startOfDay, dateString } = options;
   if (inflatedVolumes[chain] && inflatedVolumes[chain].includes(dateString)) {
     return {
       dailyVolume: 0,
     };
+  }
+  if (routers[chain] && startOfDay >= MIGRATION_TS) {
+    const dailyVolume = options.createBalances();
+    const logs = await options.getLogs({ target: routers[chain], eventAbi: swapEvent });
+    // count the core-asset side of each swap (native coin included), long-tail to long-tail swaps are skipped
+    const isKnown = (token: string) => token === ADDRESSES.null || isCoreAsset(chain, token);
+    for (const log of logs) {
+      if (isKnown(log.fromAssetAddress)) dailyVolume.add(log.fromAssetAddress, log.amountIn);
+      else if (isKnown(log.toAssetAddress)) dailyVolume.add(log.toAssetAddress, log.amountOut);
+    }
+    return { dailyVolume };
   }
   const unixTimestamp = getTimestampAtStartOfDayUTC(startOfDay)
   const data = await postURL(`https://prewimvk04.execute-api.us-west-1.amazonaws.com/prod/llama`, { timestamp: unixTimestamp, chain: chain }, 10);
