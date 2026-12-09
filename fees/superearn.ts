@@ -9,6 +9,7 @@ const SUPER_VAULT = "0x2e4e573D86c70688cD97D76bc5DDc1Bb265bF5D6"
 // CooldownVault (seCDV), ERC-4626 over Kaia USDT; seCDV has no historical price, so yield is converted to USDT
 const COOLDOWN_VAULT = "0x4E4654cE4Ca7ff0ba66a0A4a588A4bd55A6f9A33"
 const USDT = ADDRESSES.klaytn.USDT_1
+const YIELD_TO_DEPOSITORS = "Assets Yields To Depositors"
 
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances()
@@ -24,7 +25,8 @@ const fetch = async (options: FetchOptions) => {
 
   const ppsBefore = await options.fromApi.call({ target: SUPER_VAULT, abi: "uint256:pricePerShare" })
   const ppsAfter = await options.toApi.call({ target: SUPER_VAULT, abi: "uint256:pricePerShare" })
-  const totalSupply = await options.toApi.call({ target: SUPER_VAULT, abi: "uint256:totalSupply" })
+  // shares outstanding at the start of the period: shares minted later did not earn the earlier growth
+  const totalSupply = await options.fromApi.call({ target: SUPER_VAULT, abi: "uint256:totalSupply" })
   const usdtPerShare = await options.toApi.call({ target: COOLDOWN_VAULT, abi: "function convertToAssets(uint256) view returns (uint256)", params: ["1000000"] })
 
   // share price growth on the share supply, both vault and seCDV have 6 decimals
@@ -32,13 +34,13 @@ const fetch = async (options: FetchOptions) => {
   const yieldInUsdt = yieldInShares * BigInt(usdtPerShare) / 10n ** 6n
 
   dailyFees.add(USDT, yieldInUsdt, METRIC.ASSETS_YIELDS)
-  dailySupplySideRevenue.add(USDT, yieldInUsdt, METRIC.ASSETS_YIELDS)
+  dailySupplySideRevenue.add(USDT, yieldInUsdt, YIELD_TO_DEPOSITORS)
 
   return { dailyFees, dailyRevenue, dailySupplySideRevenue }
 }
 
 const methodology = {
-  Fees: "Yield earned by USDT deposited in the SuperEarn EarnUSDT Super Vault on Kaia, measured from its share price growth. Excludes the fixed-rate EarnJPYC vault.",
+  Fees: "Yield earned by USDT deposited in the SuperEarn EarnUSDT Super Vault on Kaia, measured as the growth of its share price on the shares outstanding at the start of the period. Excludes the fixed-rate EarnJPYC vault.",
   Revenue: "SuperEarn charges no management or performance fee on the Super Vault, so it keeps none of the yield.",
   SupplySideRevenue: "All the yield earned by the EarnUSDT Super Vault goes to its depositors.",
 }
@@ -48,7 +50,7 @@ const breakdownMethodology = {
     [METRIC.ASSETS_YIELDS]: "Yield from the strategies of the EarnUSDT Super Vault (Morpho, Pendle, stUSDS and other venues on Kaia and Ethereum).",
   },
   SupplySideRevenue: {
-    [METRIC.ASSETS_YIELDS]: "All the Super Vault yield, distributed to EarnUSDT holders through the share price.",
+    [YIELD_TO_DEPOSITORS]: "All the Super Vault yield, distributed to EarnUSDT holders through the share price.",
   },
 }
 
